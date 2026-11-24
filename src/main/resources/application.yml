@@ -1,0 +1,32 @@
+spring:
+  application:
+    name: queue-system
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+  mvc:
+    async:
+      # SSE connections stay open; no async timeout.
+      request-timeout: -1
+
+queue-system:
+  zone: America/Sao_Paulo
+  display-history: 10
+  queues:
+    - code: P
+      name: Priority
+    - code: N
+      name: General
+    - code: R
+      name: Pick-up
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: when-authorized

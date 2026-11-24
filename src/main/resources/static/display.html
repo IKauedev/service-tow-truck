@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Display Board</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body class="display">
+<main>
+  <section id="now" class="card now" aria-live="assertive">
+    <p class="muted" style="font-size:1.4rem;margin:0 0 8px">Now calling</p>
+    <div id="code" class="code">—</div>
+    <div id="counter" class="counter"></div>
+  </section>
+  <section class="card history">
+    <strong>Previous calls</strong>
+    <ul id="history"></ul>
+  </section>
+</main>
+<button id="sound" class="connection" style="bottom:36px">Enable sound</button>
+<div id="connection" class="connection muted">Connecting…</div>
+<script type="module">
+  import { live, el, time } from '/app.js';
+
+  const $ = (id) => document.getElementById(id);
+  let calls = [];
+  let soundOn = false;
+  let audio;
+
+  // Browsers block audio until the user interacts with the page once.
+  $('sound').onclick = () => {
+    audio = new AudioContext();
+    soundOn = true;
+    $('sound').remove();
+  };
+
+  function chime() {
+    if (!soundOn) return;
+    [660, 880].forEach((freq, i) => {
+      const osc = audio.createOscillator();
+      const gain = audio.createGain();
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.25, audio.currentTime + i * 0.35);
+      gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + i * 0.35 + 0.3);
+      osc.connect(gain).connect(audio.destination);
+      osc.start(audio.currentTime + i * 0.35);
+      osc.stop(audio.currentTime + i * 0.35 + 0.3);
+    });
+    const call = calls[0];
+    if (call && 'speechSynthesis' in window) {
+      const spoken = call.ticketCode.split('').join(' ');
+      speechSynthesis.speak(new SpeechSynthesisUtterance(`Ticket ${spoken}, ${call.counterName}`));
+    }
+  }
+
+  function render(flash) {
+    const [latest, ...previous] = calls;
+    $('code').textContent = latest ? latest.ticketCode : '—';
+    $('counter').textContent = latest ? latest.counterName : '';
+    $('history').replaceChildren(...previous.slice(0, 6).map((c) =>
+      el('li', {}, el('strong', {}, c.ticketCode), el('span', {}, c.counterName), el('span', { class: 'muted' }, time(c.calledAt)))));
+    if (flash) {
+      const now = $('now');
+      now.classList.remove('flash');
+      void now.offsetWidth; // restart animation
+      now.classList.add('flash');
+      chime();
+    }
+  }
+
+  function onCall(event, recall) {
+    const { ticket, counter, at } = event;
+    calls.unshift({ ticketCode: ticket.code, queue: ticket.queue, counterId: counter.id, counterName: counter.name, calledAt: at, recall });
+    calls = calls.slice(0, 10);
+    render(true);
+  }
+
+  live({
+    SNAPSHOT: (snapshot) => { calls = snapshot.latestCalls; render(false); },
+    TICKET_CALLED: (e) => onCall(e, false),
+    TICKET_RECALLED: (e) => onCall(e, true),
+  }, (up) => {
+    $('connection').textContent = up ? '● Live' : '○ Reconnecting…';
+  });
+</script>
+</body>
+</html>
