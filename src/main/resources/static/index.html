@@ -1,19 +1,50 @@
 <!doctype html>
-<html lang="en">
+<html lang="pt-BR">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Queue System</title>
+  <title>Sistema de Filas</title>
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
 <main>
-  <h1>Queue System</h1>
-  <div class="grid">
-    <a class="card" href="/kiosk.html"><strong>Kiosk</strong><p class="muted">Customers take a ticket.</p></a>
-    <a class="card" href="/counter.html"><strong>Counter</strong><p class="muted">Attendants call and serve tickets.</p></a>
-    <a class="card" href="/display.html"><strong>Display board</strong><p class="muted">Live screen for the waiting room.</p></a>
-  </div>
+  <h1>Sistema de Filas</h1>
+  <section class="card">
+    <label>Unidade
+      <select id="location"></select>
+    </label>
+    <p id="user" class="muted"></p>
+  </section>
+  <div class="grid" id="links"></div>
+  <p id="error" class="error" role="alert"></p>
 </main>
+<script type="module">
+  import { api, me, currentLocation, rememberLocation, withLocation, el, logout } from '/app.js';
+
+  const pages = [
+    ['/totem.html', 'Totem', 'O cliente retira a senha.'],
+    ['/painel.html', 'Painel', 'Tela ao vivo da sala de espera.'],
+    ['/guiche.html', 'Guichê', 'O atendente chama e atende as senhas.'],
+    ['/admin.html', 'Gestão', 'Unidades, guichês, usuários e relatório do dia.'],
+  ];
+
+  function render(locationId) {
+    document.getElementById('links').replaceChildren(...pages.map(([href, title, text]) =>
+      el('a', { class: 'card', href: withLocation(href, locationId) }, el('strong', {}, title), el('p', { class: 'muted' }, text))));
+  }
+
+  try {
+    const [all, current, user] = await Promise.all([api('GET', '/api/locations'), currentLocation(), me()]);
+    const select = document.getElementById('location');
+    select.replaceChildren(...all.map((l) => el('option', { value: l.id, selected: l.id === current.id }, l.name)));
+    select.onchange = () => { rememberLocation(select.value); render(select.value); };
+    render(current.id);
+    document.getElementById('user').replaceChildren(user.authenticated
+      ? el('span', {}, `Conectado como ${user.displayName}. `, el('button', { class: 'link', onclick: logout }, 'Sair'))
+      : el('a', { href: '/login.html' }, 'Entrar (equipe)'));
+  } catch (e) {
+    document.getElementById('error').textContent = e.message;
+  }
+</script>
 </body>
 </html>

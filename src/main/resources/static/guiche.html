@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guichê</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div id="header"></div>
+<main>
+  <section class="card">
+    <label>Meu guichê
+      <select id="counterSelect"></select>
+    </label>
+    <p id="noCounters" class="muted" hidden>Nenhum guichê cadastrado nesta unidade. Peça a um administrador para criar em Gestão.</p>
+  </section>
+
+  <section class="card" id="work" hidden>
+    <div class="inline" style="justify-content:space-between">
+      <strong id="counterName"></strong>
+      <span id="counterStatus" class="badge"></span>
+    </div>
+    <div id="current" class="code">—</div>
+    <p id="currentInfo" class="muted"></p>
+    <div class="row">
+      <button id="callNext" class="primary">Chamar próxima</button>
+      <button id="recall">Chamar novamente</button>
+      <button id="start">Iniciar atendimento</button>
+      <button id="finish">Finalizar</button>
+      <button id="transfer">Transferir…</button>
+      <button id="noShow" class="danger">Não compareceu</button>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button id="pause">Pausar guichê</button>
+    </div>
+    <p id="error" class="error" role="alert"></p>
+  </section>
+
+  <section class="card">
+    <strong>Aguardando</strong>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Fila</th><th>Pessoas</th></tr></thead>
+        <tbody id="sizes"></tbody>
+      </table>
+    </div>
+    <p id="transfers" class="muted"></p>
+  </section>
+</main>
+
+<dialog id="transferDialog">
+  <form method="dialog" id="transferForm" class="stack">
+    <h2 style="margin:0">Transferir senha <span id="transferCode"></span></h2>
+    <fieldset>
+      <legend>Destino</legend>
+      <label class="check"><input type="radio" name="kind" value="queue" checked> Outra fila</label>
+      <select id="toQueue" aria-label="Fila de destino"></select>
+      <label class="check" style="margin-top:12px"><input type="radio" name="kind" value="counter"> Outro guichê</label>
+      <select id="toCounter" aria-label="Guichê de destino"></select>
+    </fieldset>
+    <p class="muted">A senha volta a aguardar mantendo o código e a posição pelo horário de emissão.</p>
+    <div class="row">
+      <button class="primary" value="confirm">Transferir</button>
+      <button value="cancel" formnovalidate>Cancelar</button>
+    </div>
+  </form>
+</dialog>
+
+<script type="module">
+  import { api, requireStaff, currentLocation, staffHeader, liveSse, el, time, STATUS } from '/app.js';
+
+  const $ = (id) => document.getElementById(id);
+  const user = await requireStaff();
+  const loc = await currentLocation();
+  $('header').replaceWith(staffHeader(user, loc, '/guiche.html'));
+  document.title = `Guichê · ${loc.name}`;
+
+  const base = `/api/locations/${encodeURIComponent(loc.id)}`;
+  const STORAGE = `qs-guiche-${loc.id}`;
+  let counters = [];
+  let counterId = null;
+  let view = null;
+
+  const queueName = (code) => loc.queues.find((q) => q.code === code)?.name ?? code;
+
+  async function loadCounters() {
+    counters = await api('GET', `${base}/counters`);
+    $('noCounters').hidden = counters.length > 0;
+    let saved = null;
+    try { saved = localStorage.getItem(STORAGE); } catch {}
+    if (!counterId) counterId = counters.some((c) => c.counter.id === saved) ? saved : counters[0]?.counter.id;
+    $('counterSelect').replaceChildren(...counters.map(({ counter }) =>
+      el('option', { value: counter.id, selected: counter.id === counterId }, counter.name)));
+  }
+
+  $('counterSelect').onchange = () => {
+    counterId = $('counterSelect').value;
+    try { localStorage.setItem(STORAGE, counterId); } catch {}
+    refresh();
+  };
+
+  function render() {
+    if (!view) { $('work').hidden = true; return; }
+    const { counter, currentTicket: ticket, transfersWaiting } = view;
+    const paused = counter.status === 'PAUSED';
+    const active = ticket && (ticket.status === 'CALLED' || ticket.status === 'IN_SERVICE');
+    $('work').hidden = false;
+    $('counterName').textContent = counter.name;
+    $('counterStatus').textContent = paused ? 'Pausado' : 'Aberto';
+    $('counterStatus').className = 'badge ' + (paused ? 'warn' : 'ok');
+    $('current').textContent = active ? ticket.code : '—';
+    $('currentInfo').textContent = active
+      ? `${STATUS[ticket.status]} · ${queueName(ticket.queue)} · chamada às ${time(ticket.calledAt)}`
+        + (ticket.callCount > 1 ? ` · ${ticket.callCount} chamadas` : '')
+        + (ticket.transferCount > 0 ? ' · transferida' : '')
+      : paused ? 'Guichê pausado. Retome para chamar senhas.' : 'Nenhuma senha. Clique em "Chamar próxima".';
+    $('callNext').disabled = active || paused;
+    $('recall').disabled = !active || ticket.status !== 'CALLED';
+    $('start').disabled = !active || ticket.status !== 'CALLED';
+    $('finish').disabled = !active;
+    $('transfer').disabled = !active;
+    $('noShow').disabled = !active || ticket.status !== 'CALLED';
+    $('pause').textContent = paused ? 'Retomar guichê' : 'Pausar guichê';
+    $('pause').disabled = active && !paused;
+    $('transfers').textContent = transfersWaiting > 0
+      ? `${transfersWaiting} senha(s) transferida(s) para este guichê. Elas são chamadas primeiro.`
+      : '';
+  }
+
+  function renderSizes(sizes) {
+    $('sizes').replaceChildren(...loc.queues.map((q) =>
+      el('tr', {}, el('td', {}, q.name), el('td', {}, String(sizes[q.code] ?? 0)))));
+  }
+
+  async function refresh() {
+    if (!counterId) { view = null; render(); return; }
+    try {
+      view = await api('GET', `${base}/counters/${encodeURIComponent(counterId)}`);
+    } catch (e) {
+      $('error').textContent = e.message;
+      view = null;
+    }
+    render();
+  }
+
+  async function act(path, body) {
+    $('error').textContent = '';
+    try {
+      const result = await api('POST', `${base}/counters/${encodeURIComponent(counterId)}/${path}`, body);
+      if (path === 'call-next' && !result) $('error').textContent = 'Ninguém aguardando no momento.';
+    } catch (e) {
+      $('error').textContent = e.message;
+    }
+    await refresh();
+  }
+
+  $('callNext').onclick = () => act('call-next');
+  $('recall').onclick = () => act('recall');
+  $('start').onclick = () => act('start');
+  $('finish').onclick = () => act('finish');
+  $('noShow').onclick = () => act('no-show');
+  $('pause').onclick = () => act(view.counter.status === 'PAUSED' ? 'resume' : 'pause');
+
+  $('transfer').onclick = () => {
+    $('transferCode').textContent = view.currentTicket.code;
+    $('toQueue').replaceChildren(...loc.queues.map((q) => el('option', { value: q.code }, q.name)));
+    const others = counters.filter(({ counter }) => counter.id !== counterId);
+    $('toCounter').replaceChildren(...others.map(({ counter }) =>
+      el('option', { value: counter.id }, counter.name + (counter.status === 'PAUSED' ? ' (pausado)' : ''))));
+    $('transferForm').querySelector('input[value="counter"]').disabled = others.length === 0;
+    $('transferDialog').showModal();
+  };
+
+  $('transferDialog').addEventListener('close', () => {
+    if ($('transferDialog').returnValue !== 'confirm') return;
+    const kind = $('transferForm').querySelector('input[name="kind"]:checked').value;
+    act('transfer', kind === 'queue' ? { toQueue: $('toQueue').value } : { toCounter: $('toCounter').value });
+  });
+
+  await loadCounters();
+  await refresh();
+
+  const onEvent = (event) => {
+    if (event.queueSizes) renderSizes(event.queueSizes);
+    if (event.type === 'COUNTER_UPDATED') loadCounters();
+    const mine = event.counter?.id === counterId || event.ticket?.targetCounterId === counterId;
+    if (mine) refresh();
+  };
+  const types = ['TICKET_ISSUED', 'TICKET_CALLED', 'TICKET_RECALLED', 'SERVICE_STARTED', 'SERVICE_FINISHED',
+    'TICKET_NO_SHOW', 'TICKET_CANCELLED', 'TICKET_TRANSFERRED', 'COUNTER_PAUSED', 'COUNTER_RESUMED', 'COUNTER_UPDATED'];
+  liveSse(loc.id, {
+    SNAPSHOT: (s) => renderSizes(s.queueSizes),
+    ...Object.fromEntries(types.map((t) => [t, onEvent])),
+  });
+</script>
+</body>
+</html>

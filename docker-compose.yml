@@ -17,6 +17,9 @@ services:
       - "8080:8080"
     environment:
       REDIS_HOST: redis
+      # First admin's password (only used when there are no users yet).
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
     depends_on:
       redis:
         condition: service_healthy

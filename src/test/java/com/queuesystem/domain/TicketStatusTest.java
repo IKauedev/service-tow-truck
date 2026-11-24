@@ -15,20 +15,21 @@ class TicketStatusTest {
     }
 
     @Test
-    void calledTicketCanStartFinishOrBeMarkedNoShow() {
-        assertThat(TicketStatus.CALLED.nextAllowed())
-                .containsExactlyInAnyOrder(TicketStatus.IN_SERVICE, TicketStatus.FINISHED, TicketStatus.NO_SHOW);
+    void calledTicketCanStartFinishBeMarkedNoShowOrTransferred() {
+        assertThat(TicketStatus.CALLED.nextAllowed()).containsExactlyInAnyOrder(
+                TicketStatus.IN_SERVICE, TicketStatus.FINISHED, TicketStatus.NO_SHOW, TicketStatus.WAITING);
     }
 
     @Test
-    void inServiceTicketCanOnlyFinish() {
-        assertThat(TicketStatus.IN_SERVICE.nextAllowed()).containsExactly(TicketStatus.FINISHED);
+    void inServiceTicketCanFinishOrBeTransferred() {
+        assertThat(TicketStatus.IN_SERVICE.nextAllowed())
+                .containsExactlyInAnyOrder(TicketStatus.FINISHED, TicketStatus.WAITING);
     }
 
     @ParameterizedTest
     @EnumSource(value = TicketStatus.class, names = {"FINISHED", "NO_SHOW", "CANCELLED"})
     void finalStatusesGoNowhere(TicketStatus status) {
-        assertThat(status.nextAllowed()).isEmpty();
+        assertThat(status.isFinal()).isTrue();
         assertThat(status.isActiveAtCounter()).isFalse();
     }
 

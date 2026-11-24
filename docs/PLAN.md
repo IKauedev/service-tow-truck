@@ -1,59 +1,81 @@
-# Plan
+# Plan and architecture
 
 Real-time service queue system: customers take tickets at a kiosk, attendants call them
-from counters, and a display board shows each call live.
-
-## Goals
-
-- Issue tickets per queue (service type) with readable codes (`P007`) that restart every day.
-- Counters call the next ticket following their own priority order, with no ticket ever
-  given to two counters, even with several app instances.
-- Display board and counters update instantly, without polling.
-- All state in Redis, so app instances are stateless and can scale horizontally.
+from counters, the waiting room sees each call live, and customers can follow their
+ticket on their phone.
 
 ## Architecture
 
 ```
- Kiosk ─┐                         ┌──────────── Redis ────────────┐
-Counter ─┼─ HTTP ─► Spring Boot ─►│ hashes   tickets, counters    │
-Display ─┘   ▲        instance(s) │ zsets    waiting line / queue │
-             │                    │ list     latest calls         │
-             └── SSE ◄── pub/sub ◄│ channel  qs:events            │
-                                  └───────────────────────────────┘
+ Kiosk ──┐                          ┌───────────────── Redis ─────────────────┐
+ Phone ──┤                          │ hashes   tickets, counters               │
+Counter ─┼─ HTTP ─► Spring Boot ───►│ zsets    waiting lines (per queue and    │
+Display ─┤          instance(s)     │          per counter for transfers)      │
+ Admin ──┘   ▲                      │ lists    latest calls, service times     │
+             │                      │ hashes   daily stats                     │
+             └─ SSE / WebSocket ◄───│ pub/sub  qs:events                       │
+                                    │ sessions Spring Session                  │
+                                    └──────────────────────────────────────────┘
 ```
 
-1. A command (issue, call next, finish…) changes state in Redis.
-2. The service publishes a `QueueEvent` on the Redis channel `qs:events`.
-3. Every instance receives it and pushes it to its own SSE clients.
+1. A command (issue, call next, transfer…) changes state in Redis.
+2. The service publishes a `QueueEvent` on `qs:events`.
+3. Every instance receives it and pushes it to its own SSE and WebSocket clients of that
+   location.
 
-Because events go through Redis, a browser connected to instance A sees a call made on
-instance B. No sticky sessions are needed.
+Sessions are also in Redis, so no sticky sessions are needed anywhere.
 
-### Why SSE first (and WebSocket later)
+### Decisions
 
-Clients mostly *receive* updates; commands are plain HTTP calls. SSE covers that with
-automatic reconnection, works through most proxies, and needs no extra protocol (STOMP).
-WebSocket is planned (phase 3) for clients that need two-way messaging on one connection.
+- **Backend in English, screens in Portuguese.** The API returns a stable `code` and
+  `args` in every error; the screens own the Portuguese wording. Location and queue
+  names are data, configured in Portuguese.
+- **Location-scoped keys with a hash tag** (`qs:{centro}:…`): all keys of a location are
+  in the same Redis Cluster slot, so the Lua script can touch several of them atomically.
+- **"Call next" is one Lua script** (`pop-next.lua`): it takes the counter's transferred
+  tickets first, then the counter's queues by strict priority or smooth weighted
+  round-robin. Two counters never get the same ticket.
+- **Weighted round-robin skips empty queues**, so a counter never idles while someone
+  waits, and with weights P=2, N=1 the order is P, N, P, P, N, P…
+- **Transfers keep the original issue time** as the score, so a transferred customer
+  does not go to the end of the line.
+- **SSE for screens, WebSocket for the customer page.** SSE is simplest for one-way
+  updates. The WebSocket is plain (no STOMP), so any client can use it.
+- **The customer page uses a secret token** (in the QR code), never the ticket id. The
+  token is not in events or in the ticket JSON.
+- **Estimate** = tickets ahead × average of the last 50 service times ÷ open counters
+  serving that queue (5 min default before there is data). It is an approximation:
+  counters serving several queues and weights are not modelled.
+- **Two kinds of metrics**: Micrometer/Prometheus per instance for monitoring, and
+  daily counters in Redis for the admin report (shared by all instances).
 
-### Redis data model
+### Redis keys
 
-| Key                            | Type   | Content                                      |
-| ------------------------------ | ------ | -------------------------------------------- |
-| `qs:seq:{queue}:{yyyyMMdd}`    | string | daily counter (`INCR`), expires after 2 days |
-| `qs:ticket:{id}`               | hash   | ticket fields, expires after 2 days          |
-| `qs:waiting:{queue}`           | zset   | waiting ticket ids, score = issue time       |
-| `qs:counter:{id}`              | hash   | counter name, queues, current ticket         |
-| `qs:counters`                  | set    | all counter ids                              |
-| `qs:counter:{id}:lock`         | string | 5 s lock while a counter operation runs      |
-| `qs:display:calls`             | list   | latest calls (JSON), newest first            |
-| `qs:events`                    | pubsub | `QueueEvent` JSON                            |
-
-"Call next" runs a Lua script (`pop-next.lua`) that `ZPOPMIN`s the first non-empty
-queue in the counter's priority order, atomically.
+| Key                                    | Type   | Content                                     |
+| -------------------------------------- | ------ | ------------------------------------------- |
+| `qs:locations`                         | set    | location ids                                |
+| `qs:{loc}:location`                    | string | location JSON (name, zone, queues)          |
+| `qs:{loc}:seq:{queue}:{yyyyMMdd}`      | string | daily counter (`INCR`), 2-day TTL           |
+| `qs:{loc}:ticket:{id}`                 | hash   | ticket, 2-day TTL                           |
+| `qs:{loc}:waiting:{queue}`             | zset   | waiting ticket ids, score = issue time      |
+| `qs:{loc}:waiting-counter:{counter}`   | zset   | tickets transferred to a counter            |
+| `qs:{loc}:counters`                    | set    | counter ids                                 |
+| `qs:{loc}:counter:{id}`                | hash   | counter (queues with weights, status…)      |
+| `qs:{loc}:counter:{id}:wrr`            | hash   | weighted round-robin state                  |
+| `qs:{loc}:counter:{id}:lock`           | string | 5 s operation lock                          |
+| `qs:{loc}:display`                     | list   | latest calls (JSON), newest first           |
+| `qs:{loc}:service-times:{queue}`       | list   | last service times (ms)                     |
+| `qs:{loc}:stats:{yyyyMMdd}`            | hash   | daily counters per queue                    |
+| `qs:token:{token}`                     | string | `loc/ticketId` for the customer page        |
+| `qs:users`, `qs:user:{username}`       | set, string | staff accounts (BCrypt hashes)         |
+| `qs:events`                            | pubsub | `QueueEvent` JSON                           |
+| `qs:session:*`                         | —      | Spring Session                              |
 
 ### Ticket lifecycle
 
 ```
+           ┌──────────── transfer ◄──────────────┐
+           ▼                                     │
 WAITING ──call──► CALLED ──start──► IN_SERVICE ──finish──► FINISHED
    │                 ├──────────────finish──────────────────▲
    │                 └──no-show──► NO_SHOW
@@ -62,41 +84,36 @@ WAITING ──call──► CALLED ──start──► IN_SERVICE ──finish�
 
 ## Phases
 
-### Phase 1 — Core (done in this first version)
+### Phase 1: core ✅
 
-- [x] Spring Boot 3.5 / Java 21 project, Maven wrapper, Dockerfile, docker compose, CI
-- [x] Queues configured in `application.yml`
-- [x] Issue, view, cancel tickets; tickets ahead; daily numbering by local time zone
-- [x] Counters: create/update/delete, call next, recall, start, finish, no-show
-- [x] Strict priority between queues per counter; FIFO inside each queue
-- [x] Atomic "call next" (Lua) and per-counter lock against double clicks
-- [x] Redis pub/sub → SSE fan-out, snapshot on connect, heartbeat every 15 s
-- [x] Error responses as RFC 9457 problem details
-- [x] Kiosk, counter and display pages (plain HTML + JS, no build step)
-- [x] Unit tests (state machine) and integration tests with real Redis (flow, priority,
-      concurrency, SSE end to end)
+- [x] Tickets per queue with daily numbering; counters; call, recall, start, finish, no-show
+- [x] Atomic call-next (Lua), per-counter lock, Redis pub/sub → SSE
+- [x] Docker, docker compose, CI with Redis, Maven wrapper
 
-### Phase 2 — Fairness and operations
+### Phase 2: fairness and operations ✅
 
-- [ ] Weighted interleaving (e.g. 2 priority : 1 general) instead of strict priority,
-      so general tickets are not starved
-- [ ] Transfer a ticket to another queue or counter
-- [ ] Pause/resume a counter
-- [ ] Daily reset job and archive of finished tickets (for reports)
-- [ ] Estimated waiting time from recent service times
+- [x] Weighted interleaving per counter (alongside strict priority)
+- [x] Transfer to another queue or to another counter
+- [x] Pause/resume a counter
+- [x] Estimated waiting time from recent service times
 
-### Phase 3 — Real-time and clients
+### Phase 3: real time and customers ✅
 
-- [ ] WebSocket (STOMP) endpoint alongside SSE
-- [ ] Per-counter event stream (`/api/counters/{id}/stream`)
-- [ ] Customer page to follow one ticket (QR code on the printed ticket)
-- [ ] Ticket printing at the kiosk (ESC/POS)
+- [x] WebSocket endpoint (`/ws?location=`) alongside SSE, with ping/pong
+- [x] Customer page that follows the ticket live, QR code at the kiosk, give-up button
 
-### Phase 4 — Production readiness
+### Phase 4: production readiness ✅
 
-- [ ] Authentication for counters and admin (Spring Security, roles)
-- [ ] Multiple locations/branches (key prefix per location)
-- [ ] Metrics (Micrometer: tickets issued, waiting time, service time) and dashboards
-- [ ] Rate limiting on ticket issuing
-- [ ] Redis Sentinel/Cluster support (hash tags on keys used by Lua scripts)
-- [ ] Load test with many SSE clients
+- [x] Authentication (Spring Security + Spring Session Redis), ADMIN/ATTENDANT roles,
+      per-location access, CSRF, first admin bootstrap
+- [x] Multiple locations, each with queues, time zone, counters and board
+- [x] Micrometer/Prometheus metrics and a daily report in the admin screen
+
+### Next ideas
+
+- [ ] Rate limiting on ticket issuing (kiosk is public)
+- [ ] Ticket printing (ESC/POS) at the kiosk
+- [ ] Login lockout after repeated failures; password change screen
+- [ ] Historical reports beyond one day (export CSV)
+- [ ] Estimate that models counters serving several queues and their weights
+- [ ] Load test with many SSE/WebSocket clients

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Totem</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<main>
+  <h1>Retire sua senha</h1>
+  <p id="locationName" class="muted"></p>
+  <div id="queues" class="grid"></div>
+  <p id="error" class="error" role="alert"></p>
+  <section id="result" class="card" hidden aria-live="polite">
+    <div class="grid" style="align-items:center">
+      <div>
+        <p class="muted">Sua senha</p>
+        <div id="code" class="code"></div>
+        <p id="ahead"></p>
+        <p id="estimate" class="muted"></p>
+      </div>
+      <div style="text-align:center">
+        <img id="qr" class="qr" alt="QR code para acompanhar a senha pelo celular" width="200" height="200">
+        <p class="muted">Aponte a câmera do celular para acompanhar sua senha.</p>
+      </div>
+    </div>
+    <button id="done" class="primary">Concluir</button>
+  </section>
+</main>
+<script type="module">
+  import { api, liveSse, el, currentLocation, waitText, aheadText } from '/app.js';
+
+  const $ = (id) => document.getElementById(id);
+  let loc;
+  let resetTimer;
+
+  async function load() {
+    const queues = await api('GET', `/api/locations/${loc.id}/queues`);
+    $('queues').replaceChildren(...queues.map(({ queue, waiting, estimatedWaitSeconds }) =>
+      el('button', { class: 'big primary', 'data-queue': queue.code, onclick: () => issue(queue.code) },
+        queue.name,
+        el('div', { style: 'font-size:1rem;opacity:.9' },
+          `${waiting} aguardando · espera: ${waitText(estimatedWaitSeconds)}`))));
+  }
+
+  async function issue(queue) {
+    $('error').textContent = '';
+    try {
+      const issued = await api('POST', `/api/locations/${loc.id}/tickets`, { queue });
+      $('code').textContent = issued.ticket.code;
+      $('ahead').textContent = aheadText(issued.ticketsAhead);
+      $('estimate').textContent = `Tempo estimado de espera: ${waitText(issued.estimatedWaitSeconds)}.`;
+      $('qr').src = `/api/public/tickets/${issued.publicToken}/qr`;
+      $('queues').hidden = true;
+      $('result').hidden = false;
+      clearTimeout(resetTimer);
+      resetTimer = setTimeout(reset, 20000);
+    } catch (e) {
+      $('error').textContent = e.message;
+    }
+  }
+
+  function reset() {
+    clearTimeout(resetTimer);
+    $('result').hidden = true;
+    $('queues').hidden = false;
+    $('qr').removeAttribute('src');
+  }
+
+  $('done').onclick = reset;
+
+  try {
+    loc = await currentLocation();
+    $('locationName').textContent = loc.name;
+    await load();
+    let pending;
+    const refresh = () => { clearTimeout(pending); pending = setTimeout(load, 300); };
+    liveSse(loc.id, {
+      TICKET_ISSUED: refresh, TICKET_CALLED: refresh, TICKET_CANCELLED: refresh, TICKET_TRANSFERRED: refresh,
+      COUNTER_PAUSED: refresh, COUNTER_RESUMED: refresh, COUNTER_UPDATED: refresh,
+    });
+  } catch (e) {
+    $('error').textContent = e.message;
+  }
+</script>
+</body>
+</html>

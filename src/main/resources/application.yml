@@ -6,27 +6,56 @@ spring:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD:}
+  session:
+    redis:
+      namespace: qs:session
+    timeout: 12h
   mvc:
     async:
       # SSE connections stay open; no async timeout.
       request-timeout: -1
 
+server:
+  forward-headers-strategy: framework
+  servlet:
+    session:
+      cookie:
+        http-only: true
+        same-site: lax
+        secure: ${COOKIE_SECURE:false}
+
 queue-system:
-  zone: America/Sao_Paulo
   display-history: 10
-  queues:
-    - code: P
-      name: Priority
-    - code: N
-      name: General
-    - code: R
-      name: Pick-up
+  default-service-time: PT5M
+  service-time-samples: 50
+  stats-retention: P400D
+  public-base-url: ${PUBLIC_BASE_URL:}
+  # Created on the first start, when Redis is empty. Queue and location names are
+  # shown on screens, so they are in Portuguese.
+  bootstrap:
+    location:
+      id: centro
+      name: Unidade Centro
+      zone: America/Sao_Paulo
+      queues:
+        - code: P
+          name: Preferencial
+        - code: N
+          name: Geral
+        - code: R
+          name: Retirada
+    admin:
+      username: admin
+      password: ${ADMIN_PASSWORD:}
 
 management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,prometheus
   endpoint:
     health:
       show-details: when-authorized
+  metrics:
+    tags:
+      application: queue-system

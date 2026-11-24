@@ -1,6 +1,10 @@
 package com.queuesystem.redis;
 
+import com.queuesystem.domain.Counter;
+import com.queuesystem.domain.QueueWeight;
+import com.queuesystem.domain.Ticket;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -11,11 +15,11 @@ import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Component;
 
 /**
- * The waiting lines: one sorted set per queue, scored by issue time, so the
- * oldest ticket is always first.
+ * Waiting lines: one sorted set per queue (score = issue time, so the oldest is
+ * first) plus one private line per counter for transferred tickets.
  *
- * <p>Taking the next ticket is done by a Lua script so two counters calling at the
- * same instant can never get the same ticket, even with several app instances.
+ * <p>Taking the next ticket runs {@code pop-next.lua}, so two counters calling at the
+ * same instant never get the same ticket, even across app instances.
  */
 @Component
 public class WaitingLine {
@@ -29,37 +33,56 @@ public class WaitingLine {
         this.redis = redis;
     }
 
-    public void add(String queue, String ticketId, Instant issuedAt) {
-        redis.opsForZSet().add(RedisKeys.waiting(queue), ticketId, issuedAt.toEpochMilli());
+    /** Adds the ticket to the line it belongs to (its counter's private line or its queue). */
+    public void add(Ticket ticket) {
+        redis.opsForZSet().add(lineOf(ticket), ticket.id(), ticket.issuedAt().toEpochMilli());
     }
 
-    public boolean remove(String queue, String ticketId) {
-        Long removed = redis.opsForZSet().remove(RedisKeys.waiting(queue), ticketId);
+    public boolean remove(Ticket ticket) {
+        Long removed = redis.opsForZSet().remove(lineOf(ticket), ticket.id());
         return removed != null && removed > 0;
     }
 
-    /** Pops the oldest ticket of the first non-empty queue, in the given priority order. */
-    public Optional<String> popNext(List<String> queuesInPriorityOrder) {
-        if (queuesInPriorityOrder.isEmpty()) {
-            return Optional.empty();
+    /** 0-based position in its line, or empty when the ticket is not waiting. */
+    public Optional<Long> position(Ticket ticket) {
+        return Optional.ofNullable(redis.opsForZSet().rank(lineOf(ticket), ticket.id()));
+    }
+
+    public Optional<String> popNext(Counter counter) {
+        List<String> keys = new ArrayList<>();
+        keys.add(RedisKeys.waitingForCounter(counter.locationId(), counter.id()));
+        keys.add(RedisKeys.counterRoundRobin(counter.locationId(), counter.id()));
+        List<String> args = new ArrayList<>();
+        args.add(counter.strategy().name());
+        for (QueueWeight q : counter.queues()) {
+            keys.add(RedisKeys.waiting(counter.locationId(), q.queue()));
+            args.add(Integer.toString(q.weight()));
         }
-        List<String> keys = queuesInPriorityOrder.stream().map(RedisKeys::waiting).toList();
-        return Optional.ofNullable(redis.execute(POP_NEXT, keys));
+        return Optional.ofNullable(redis.execute(POP_NEXT, keys, args.toArray()));
     }
 
-    /** 0-based position, or empty when the ticket is not waiting. */
-    public Optional<Long> position(String queue, String ticketId) {
-        return Optional.ofNullable(redis.opsForZSet().rank(RedisKeys.waiting(queue), ticketId));
+    public long size(String locationId, String queue) {
+        return count(RedisKeys.waiting(locationId, queue));
     }
 
-    public long size(String queue) {
-        Long size = redis.opsForZSet().zCard(RedisKeys.waiting(queue));
+    public long sizeForCounter(String locationId, String counterId) {
+        return count(RedisKeys.waitingForCounter(locationId, counterId));
+    }
+
+    public Map<String, Long> sizes(String locationId, List<String> queues) {
+        Map<String, Long> sizes = new LinkedHashMap<>();
+        queues.forEach(q -> sizes.put(q, size(locationId, q)));
+        return sizes;
+    }
+
+    private long count(String key) {
+        Long size = redis.opsForZSet().zCard(key);
         return size == null ? 0 : size;
     }
 
-    public Map<String, Long> sizes(List<String> queues) {
-        Map<String, Long> sizes = new LinkedHashMap<>();
-        queues.forEach(q -> sizes.put(q, size(q)));
-        return sizes;
+    private static String lineOf(Ticket ticket) {
+        return ticket.targetCounterId() != null
+                ? RedisKeys.waitingForCounter(ticket.locationId(), ticket.targetCounterId())
+                : RedisKeys.waiting(ticket.locationId(), ticket.queue());
     }
 }

@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Minha senha</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<main style="max-width:560px">
+  <p id="locationName" class="muted"></p>
+  <section id="card" class="card" aria-live="polite">
+    <p class="muted">Sua senha</p>
+    <div id="code" class="code">…</div>
+    <p><span id="status" class="badge"></span></p>
+    <p id="message" class="big-message"></p>
+    <p id="ahead"></p>
+    <p id="estimate" class="muted"></p>
+  </section>
+  <div class="row">
+    <button id="sound">Avisar com som</button>
+    <button id="cancel" class="danger" hidden>Desistir da senha</button>
+  </div>
+  <p id="error" class="error" role="alert"></p>
+  <p id="connection" class="muted"></p>
+</main>
+<script type="module">
+  import { api, params, liveWs, STATUS, waitText, aheadText, beep } from '/app.js';
+
+  const $ = (id) => document.getElementById(id);
+  const token = params.get('t');
+  let ticketId = null;
+  let lastStatus = null;
+  let lastCallCount = 0;
+  let audio = null;
+
+  $('sound').onclick = () => {
+    audio = new AudioContext();
+    $('sound').disabled = true;
+    $('sound').textContent = 'Som ativado';
+  };
+
+  function alertCustomer() {
+    beep(audio, [880, 660, 880]);
+    if (navigator.vibrate) navigator.vibrate([300, 150, 300]);
+  }
+
+  function render(view) {
+    const { ticket, ticketsAhead, estimatedWaitSeconds, counterName } = view;
+    ticketId = ticket.id;
+    $('code').textContent = ticket.code;
+    $('status').textContent = STATUS[ticket.status];
+    $('status').className = 'badge' + (ticket.status === 'CALLED' ? ' ok' : '');
+    $('card').classList.toggle('called', ticket.status === 'CALLED');
+
+    let message = '';
+    if (ticket.status === 'CALLED') message = `É a sua vez! Dirija-se ao ${counterName ?? 'guichê'}.`;
+    else if (ticket.status === 'IN_SERVICE') message = `Em atendimento no ${counterName ?? 'guichê'}.`;
+    else if (ticket.status === 'WAITING' && ticket.transferCount > 0) message = 'Sua senha foi transferida. Aguarde nova chamada.';
+    else if (ticket.status === 'FINISHED') message = 'Atendimento concluído. Obrigado!';
+    else if (ticket.status === 'NO_SHOW') message = 'Sua senha foi chamada, mas você não compareceu.';
+    else if (ticket.status === 'CANCELLED') message = 'Senha cancelada.';
+    $('message').textContent = message;
+
+    const waiting = ticket.status === 'WAITING';
+    $('ahead').textContent = waiting ? aheadText(ticketsAhead) : '';
+    $('estimate').textContent = waiting ? `Tempo estimado de espera: ${waitText(estimatedWaitSeconds)}.` : '';
+    $('cancel').hidden = !waiting;
+
+    const calledAgain = ticket.status === 'CALLED' && (lastStatus !== 'CALLED' || ticket.callCount > lastCallCount);
+    if (lastStatus !== null && calledAgain) alertCustomer();
+    lastStatus = ticket.status;
+    lastCallCount = ticket.callCount;
+  }
+
+  async function refresh() {
+    try {
+      render(await api('GET', `/api/public/tickets/${encodeURIComponent(token)}`));
+      $('error').textContent = '';
+    } catch (e) {
+      $('error').textContent = e.message;
+    }
+  }
+
+  $('cancel').onclick = async () => {
+    if (!confirm('Tem certeza de que quer desistir desta senha?')) return;
+    try {
+      render(await api('DELETE', `/api/public/tickets/${encodeURIComponent(token)}`));
+    } catch (e) {
+      $('error').textContent = e.message;
+    }
+  };
+
+  if (!token) {
+    $('error').textContent = 'Link inválido. Use o QR code impresso na sua senha.';
+  } else {
+    const first = await api('GET', `/api/public/tickets/${encodeURIComponent(token)}`).catch((e) => {
+      $('error').textContent = e.message;
+      return null;
+    });
+    if (first) {
+      render(first);
+      const loc = await api('GET', `/api/locations/${first.ticket.locationId}`);
+      $('locationName').textContent = loc.name;
+      // Any movement in the location can change our position: refresh (throttled).
+      let pending;
+      liveWs(first.ticket.locationId, {
+        '*': (type, event) => {
+          if (type === 'SNAPSHOT' || type === 'pong') return;
+          const delay = event?.ticket?.id === ticketId ? 0 : 400;
+          clearTimeout(pending);
+          pending = setTimeout(refresh, delay);
+        },
+      }, (up) => {
+        $('connection').textContent = up ? '● Atualizando em tempo real' : '○ Reconectando…';
+        if (up) refresh();
+      });
+    }
+  }
+</script>
+</body>
+</html>

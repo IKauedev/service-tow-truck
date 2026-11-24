@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gestão</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div id="header"></div>
+<main>
+  <h1>Gestão</h1>
+  <div class="tabs" role="tablist">
+    <button role="tab" data-tab="report" aria-selected="true">Relatório do dia</button>
+    <button role="tab" data-tab="counters">Guichês</button>
+    <button role="tab" data-tab="locations">Unidades</button>
+    <button role="tab" data-tab="users">Usuários</button>
+  </div>
+  <p id="error" class="error" role="alert"></p>
+
+  <!-- Relatório -->
+  <section id="tab-report" class="stack">
+    <div class="card inline">
+      <label class="inline" style="margin:0">Data <input id="reportDate" type="date"></label>
+      <button id="reportRefresh">Atualizar</button>
+      <span id="counterSummary" class="muted"></span>
+    </div>
+    <div class="card table-wrap">
+      <table>
+        <thead><tr>
+          <th>Fila</th><th>Emitidas</th><th>Chamadas</th><th>Atendidas</th><th>Não compareceram</th>
+          <th>Canceladas</th><th>Transferidas</th><th>Aguardando</th><th>Espera média</th>
+          <th>Atendimento médio</th><th>Previsão agora</th>
+        </tr></thead>
+        <tbody id="reportRows"></tbody>
+      </table>
+    </div>
+    <p class="muted">Métricas para Prometheus/Grafana em <code>/actuator/prometheus</code> (login de administrador).</p>
+  </section>
+
+  <!-- Guichês -->
+  <section id="tab-counters" class="stack" hidden>
+    <div class="card table-wrap">
+      <table>
+        <thead><tr><th>Código</th><th>Nome</th><th>Filas</th><th>Situação</th><th></th></tr></thead>
+        <tbody id="counterRows"></tbody>
+      </table>
+    </div>
+    <form id="counterForm" class="card stack">
+      <h2 id="counterFormTitle" style="margin:0">Novo guichê</h2>
+      <div class="form-grid">
+        <label>Código <input id="counterId" required pattern="[A-Za-z0-9_\-]{1,40}" placeholder="guiche-1"></label>
+        <label>Nome no painel <input id="counterName" required maxlength="60" placeholder="Guichê 1"></label>
+        <label>Como escolher a próxima senha
+          <select id="counterStrategy">
+            <option value="STRICT_PRIORITY">Prioridade fixa (sempre a primeira fila com gente)</option>
+            <option value="WEIGHTED">Intercalar por peso</option>
+          </select>
+        </label>
+      </div>
+      <fieldset>
+        <legend>Filas atendidas (em ordem de prioridade)</legend>
+        <div id="counterQueues" class="stack"></div>
+        <p class="muted" id="weightHelp">Peso: com Preferencial = 2 e Geral = 1, o guichê chama 2 preferenciais para cada geral. Fila vazia é pulada.</p>
+      </fieldset>
+      <div class="row">
+        <button class="primary" type="submit">Salvar guichê</button>
+        <button type="button" id="counterNew">Limpar</button>
+      </div>
+    </form>
+  </section>
+
+  <!-- Unidades -->
+  <section id="tab-locations" class="stack" hidden>
+    <div class="card table-wrap">
+      <table>
+        <thead><tr><th>Código</th><th>Nome</th><th>Fuso</th><th>Filas</th><th></th></tr></thead>
+        <tbody id="locationRows"></tbody>
+      </table>
+    </div>
+    <form id="locationForm" class="card stack">
+      <h2 id="locationFormTitle" style="margin:0">Nova unidade</h2>
+      <div class="form-grid">
+        <label>Código <input id="locationId" required pattern="[a-z0-9\-]{1,40}" placeholder="zona-norte"></label>
+        <label>Nome <input id="locationName" required maxlength="80" placeholder="Unidade Zona Norte"></label>
+        <label>Fuso horário
+          <input id="locationZone" required list="zones" value="America/Sao_Paulo">
+          <datalist id="zones">
+            <option value="America/Sao_Paulo"><option value="America/Manaus"><option value="America/Belem">
+            <option value="America/Fortaleza"><option value="America/Recife"><option value="America/Cuiaba">
+            <option value="America/Porto_Velho"><option value="America/Rio_Branco"><option value="America/Noronha">
+          </datalist>
+        </label>
+      </div>
+      <fieldset>
+        <legend>Filas (código de 1 a 3 letras maiúsculas, usado no início da senha)</legend>
+        <div id="locationQueues" class="stack"></div>
+        <button type="button" id="addQueue" style="margin-top:12px">Adicionar fila</button>
+      </fieldset>
+      <div class="row">
+        <button class="primary" type="submit">Salvar unidade</button>
+        <button type="button" id="locationNew">Limpar</button>
+      </div>
+    </form>
+  </section>
+
+  <!-- Usuários -->
+  <section id="tab-users" class="stack" hidden>
+    <div class="card table-wrap">
+      <table>
+        <thead><tr><th>Usuário</th><th>Nome</th><th>Perfil</th><th>Unidades</th><th></th></tr></thead>
+        <tbody id="userRows"></tbody>
+      </table>
+    </div>
+    <form id="userForm" class="card stack">
+      <h2 id="userFormTitle" style="margin:0">Novo usuário</h2>
+      <div class="form-grid">
+        <label>Usuário <input id="username" required pattern="[a-z0-9._\-]{3,40}" placeholder="maria.silva"></label>
+        <label>Nome <input id="userDisplayName" required maxlength="80"></label>
+        <label>Senha <input id="userPassword" type="password" minlength="8" autocomplete="new-password"></label>
+        <label>Perfil
+          <select id="userRole">
+            <option value="ATTENDANT">Atendente</option>
+            <option value="ADMIN">Administrador</option>
+          </select>
+        </label>
+      </div>
+      <fieldset id="userLocationsBox">
+        <legend>Unidades em que pode atender</legend>
+        <div id="userLocations"></div>
+      </fieldset>
+      <div class="row">
+        <button class="primary" type="submit">Salvar usuário</button>
+        <button type="button" id="userNew">Limpar</button>
+      </div>
+    </form>
+  </section>
+</main>
+
+<script type="module">
+  import { api, requireStaff, currentLocation, staffHeader, el, waitText } from '/app.js';
+
+  const $ = (id) => document.getElementById(id);
+  const user = await requireStaff('ADMIN');
+  let loc = await currentLocation();
+  $('header').replaceWith(staffHeader(user, loc, '/admin.html'));
+  const base = () => `/api/locations/${encodeURIComponent(loc.id)}`;
+
+  const fail = (e) => { $('error').textContent = e.message; };
+  const ok = () => { $('error').textContent = ''; };
+  const ROLE = { ADMIN: 'Administrador', ATTENDANT: 'Atendente' };
+  const minutes = (s) => (s === null || s === undefined ? '—' : `${Math.round(s / 60)} min`);
+
+  // ---------------------------------------------------------------- tabs
+  const loaders = {};
+  document.querySelectorAll('[role="tab"]').forEach((tab) => tab.addEventListener('click', () => {
+    document.querySelectorAll('[role="tab"]').forEach((t) => t.setAttribute('aria-selected', String(t === tab)));
+    document.querySelectorAll('main > section').forEach((s) => { s.hidden = s.id !== `tab-${tab.dataset.tab}`; });
+    ok();
+    loaders[tab.dataset.tab]().catch(fail);
+  }));
+
+  // ---------------------------------------------------------------- report
+  $('reportDate').value = new Date().toLocaleDateString('sv-SE'); // yyyy-mm-dd in local time
+  loaders.report = async () => {
+    const report = await api('GET', `${base()}/stats?date=${$('reportDate').value}`);
+    $('reportRows').replaceChildren(...report.queues.map((q) => el('tr', {},
+      el('td', {}, q.name), el('td', {}, String(q.issued)), el('td', {}, String(q.called)),
+      el('td', {}, String(q.finished)), el('td', {}, String(q.noShow)), el('td', {}, String(q.cancelled)),
+      el('td', {}, String(q.transferred)), el('td', {}, String(q.waiting)),
+      el('td', {}, minutes(q.averageWaitSeconds)), el('td', {}, minutes(q.averageServiceSeconds)),
+      el('td', {}, waitText(q.estimatedWaitSeconds)))));
+    const c = report.counters;
+    $('counterSummary').textContent = `Guichês: ${c.open} abertos, ${c.paused} pausados, ${c.serving} atendendo agora.`;
+  };
+  $('reportRefresh').onclick = () => loaders.report().catch(fail);
+  $('reportDate').onchange = () => loaders.report().catch(fail);
+  setInterval(() => { if (!$('tab-report').hidden) loaders.report().catch(() => {}); }, 30000);
+
+  // ---------------------------------------------------------------- counters
+  let counterQueues = []; // [{code, name, checked, weight}]
+
+  function renderCounterQueues() {
+    const weighted = $('counterStrategy').value === 'WEIGHTED';
+    $('weightHelp').hidden = !weighted;
+    $('counterQueues').replaceChildren(...counterQueues.map((q, i) => el('div', { class: 'inline' },
+      el('label', { class: 'check', style: 'margin:0;flex:1 1 160px' },
+        el('input', { type: 'checkbox', checked: q.checked, onchange: (e) => { q.checked = e.target.checked; } }), q.name),
+      weighted ? el('label', { class: 'inline', style: 'margin:0' }, 'Peso',
+        el('input', { type: 'number', min: 1, max: 100, value: q.weight, style: 'width:80px;flex:0 0 auto',
+          oninput: (e) => { q.weight = Number(e.target.value) || 1; } })) : null,
+      el('button', { type: 'button', 'aria-label': `Subir ${q.name}`, disabled: i === 0,
+        onclick: () => { [counterQueues[i - 1], counterQueues[i]] = [counterQueues[i], counterQueues[i - 1]]; renderCounterQueues(); } }, '↑'),
+      el('button', { type: 'button', 'aria-label': `Descer ${q.name}`, disabled: i === counterQueues.length - 1,
+        onclick: () => { [counterQueues[i + 1], counterQueues[i]] = [counterQueues[i], counterQueues[i + 1]]; renderCounterQueues(); } }, '↓'))));
+  }
+  $('counterStrategy').onchange = renderCounterQueues;
+
+  function editCounter(counter) {
+    $('counterFormTitle').textContent = counter ? `Editar ${counter.name}` : 'Novo guichê';
+    $('counterId').value = counter?.id ?? '';
+    $('counterId').readOnly = !!counter;
+    $('counterName').value = counter?.name ?? '';
+    $('counterStrategy').value = counter?.strategy ?? 'STRICT_PRIORITY';
+    const chosen = counter?.queues ?? [];
+    counterQueues = [
+      ...chosen.map((w) => ({ code: w.queue, name: loc.queues.find((q) => q.code === w.queue)?.name ?? w.queue, checked: true, weight: w.weight })),
+      ...loc.queues.filter((q) => !chosen.some((w) => w.queue === q.code))
+        .map((q) => ({ code: q.code, name: q.name, checked: !counter, weight: 1 })),
+    ];
+    renderCounterQueues();
+  }
+
+  loaders.counters = async () => {
+    const list = await api('GET', `${base()}/counters`);
+    $('counterRows').replaceChildren(...list.map(({ counter, currentTicket }) => el('tr', {},
+      el('td', {}, counter.id), el('td', {}, counter.name),
+      el('td', {}, counter.queues.map((w) => counter.strategy === 'WEIGHTED' ? `${w.queue}×${w.weight}` : w.queue).join(' → ')),
+      el('td', {}, (counter.status === 'PAUSED' ? 'Pausado' : 'Aberto') + (currentTicket ? ` · ${currentTicket.code}` : '')),
+      el('td', { class: 'inline' },
+        el('button', { onclick: () => editCounter(counter) }, 'Editar'),
+        el('button', { class: 'danger', onclick: async () => {
+          if (!confirm(`Excluir o guichê ${counter.name}?`)) return;
+          try { await api('DELETE', `${base()}/counters/${encodeURIComponent(counter.id)}`); ok(); await loaders.counters(); } catch (e) { fail(e); }
+        } }, 'Excluir')))));
+  };
+  $('counterNew').onclick = () => editCounter(null);
+  $('counterForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const queues = counterQueues.filter((q) => q.checked).map((q) => ({ queue: q.code, weight: q.weight }));
+    if (queues.length === 0) { $('error').textContent = 'Escolha pelo menos uma fila.'; return; }
+    try {
+      await api('PUT', `${base()}/counters/${encodeURIComponent($('counterId').value.trim())}`,
+        { name: $('counterName').value.trim(), queues, strategy: $('counterStrategy').value });
+      ok();
+      editCounter(null);
+      await loaders.counters();
+    } catch (err) { fail(err); }
+  });
+
+  // ---------------------------------------------------------------- locations
+  function queueRow(q = { code: '', name: '' }) {
+    const row = el('div', { class: 'inline', 'data-queue-row': true },
+      el('input', { 'aria-label': 'Código da fila', value: q.code, required: true, pattern: '[A-Z]{1,3}', maxlength: 3, style: 'flex:0 0 80px' }),
+      el('input', { 'aria-label': 'Nome da fila', value: q.name, required: true, maxlength: 60 }),
+      el('button', { type: 'button', class: 'danger', onclick: () => row.remove() }, 'Remover'));
+    return row;
+  }
+
+  function editLocation(l) {
+    $('locationFormTitle').textContent = l ? `Editar ${l.name}` : 'Nova unidade';
+    $('locationId').value = l?.id ?? '';
+    $('locationId').readOnly = !!l;
+    $('locationName').value = l?.name ?? '';
+    $('locationZone').value = l?.zone ?? 'America/Sao_Paulo';
+    $('locationQueues').replaceChildren(...(l?.queues ?? [{ code: 'P', name: 'Preferencial' }, { code: 'N', name: 'Geral' }]).map(queueRow));
+  }
+
+  loaders.locations = async () => {
+    const list = await api('GET', '/api/locations');
+    $('locationRows').replaceChildren(...list.map((l) => el('tr', {},
+      el('td', {}, l.id), el('td', {}, l.name), el('td', {}, l.zone),
+      el('td', {}, l.queues.map((q) => `${q.code} ${q.name}`).join(', ')),
+      el('td', { class: 'inline' },
+        el('button', { onclick: () => editLocation(l) }, 'Editar'),
+        el('button', { class: 'danger', onclick: async () => {
+          if (!confirm(`Excluir a unidade ${l.name}?`)) return;
+          try { await api('DELETE', `/api/locations/${encodeURIComponent(l.id)}`); ok(); await loaders.locations(); } catch (e) { fail(e); }
+        } }, 'Excluir')))));
+  };
+  $('addQueue').onclick = () => $('locationQueues').append(queueRow());
+  $('locationNew').onclick = () => editLocation(null);
+  $('locationForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const queues = [...document.querySelectorAll('[data-queue-row]')].map((row) => {
+      const [code, name] = row.querySelectorAll('input');
+      return { code: code.value.trim().toUpperCase(), name: name.value.trim() };
+    });
+    try {
+      const saved = await api('PUT', `/api/locations/${encodeURIComponent($('locationId').value.trim())}`,
+        { name: $('locationName').value.trim(), zone: $('locationZone').value.trim(), queues });
+      if (saved.id === loc.id) loc = saved;
+      ok();
+      editLocation(null);
+      await loaders.locations();
+    } catch (err) { fail(err); }
+  });
+
+  // ---------------------------------------------------------------- users
+  let allLocations = [];
+
+  function editUser(u) {
+    $('userFormTitle').textContent = u ? `Editar ${u.username}` : 'Novo usuário';
+    $('username').value = u?.username ?? '';
+    $('username').readOnly = !!u;
+    $('userDisplayName').value = u?.displayName ?? '';
+    $('userPassword').value = '';
+    $('userPassword').required = !u;
+    $('userPassword').placeholder = u ? 'Deixe em branco para manter' : 'Mínimo de 8 caracteres';
+    $('userRole').value = u?.role ?? 'ATTENDANT';
+    renderUserLocations(u ? u.locations : [loc.id]);
+    $('userLocationsBox').hidden = $('userRole').value === 'ADMIN';
+  }
+
+  function renderUserLocations(selected) {
+    $('userLocations').replaceChildren(...allLocations.map((l) => el('label', { class: 'check' },
+      el('input', { type: 'checkbox', value: l.id, checked: selected.includes(l.id) }), l.name)));
+  }
+  $('userRole').onchange = () => { $('userLocationsBox').hidden = $('userRole').value === 'ADMIN'; };
+
+  loaders.users = async () => {
+    const [list, locations] = await Promise.all([api('GET', '/api/users'), api('GET', '/api/locations')]);
+    allLocations = locations;
+    const locName = (id) => locations.find((l) => l.id === id)?.name ?? id;
+    $('userRows').replaceChildren(...list.map((u) => el('tr', {},
+      el('td', {}, u.username), el('td', {}, u.displayName), el('td', {}, ROLE[u.role]),
+      el('td', {}, u.role === 'ADMIN' ? 'Todas' : u.locations.map(locName).join(', ')),
+      el('td', { class: 'inline' },
+        el('button', { onclick: () => editUser(u) }, 'Editar'),
+        el('button', { class: 'danger', onclick: async () => {
+          if (!confirm(`Excluir o usuário ${u.username}?`)) return;
+          try { await api('DELETE', `/api/users/${encodeURIComponent(u.username)}`); ok(); await loaders.users(); } catch (e) { fail(e); }
+        } }, 'Excluir')))));
+    // Refresh the location choices without wiping what is being typed.
+    const checked = [...$('userLocations').querySelectorAll('input')].map((i) => i.checked ? i.value : null).filter(Boolean);
+    renderUserLocations($('userLocations').children.length ? checked : [loc.id]);
+  };
+  $('userNew').onclick = () => editUser(null);
+  $('userForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const locations = [...$('userLocations').querySelectorAll('input:checked')].map((i) => i.value);
+    try {
+      await api('PUT', `/api/users/${encodeURIComponent($('username').value.trim())}`, {
+        displayName: $('userDisplayName').value.trim(),
+        password: $('userPassword').value || null,
+        role: $('userRole').value,
+        locations,
+      });
+      ok();
+      editUser(null);
+      await loaders.users();
+    } catch (err) { fail(err); }
+  });
+
+  editCounter(null);
+  editLocation(null);
+  editUser(null);
+  await loaders.report().catch(fail);
+</script>
+</body>
+</html>
