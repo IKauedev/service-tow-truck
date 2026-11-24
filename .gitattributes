@@ -1,0 +1,12 @@
+# Keep Unix line endings for files that run inside Linux containers, even when the
+# repository is cloned on Windows with core.autocrlf=true. Without this, mvnw starts
+# with "#!/bin/sh\r" and Docker fails with "./mvnw: not found".
+* text=auto
+mvnw text eol=lf
+*.sh text eol=lf
+*.lua text eol=lf
+Dockerfile text eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.png binary
+*.jar binary
